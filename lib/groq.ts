@@ -26,7 +26,7 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function isRetryableStatus(status: number): boolean {
+function isRetryableStatus(status: number): boolean { 
   return status === 429 || status >= 500;
 }
 
