@@ -13,7 +13,7 @@
  */
 
 const GROQ_URL = "https://api.groq.com/openai/v1/chat/completions";
-const GROQ_MODEL = "llama-3.3-70b-versatile";
+const DEFAULT_GROQ_MODEL = "llama-3.3-70b-versatile";
 const TEMPERATURE = 0.7;
 const MAX_RETRIES = 2;
 const BACKOFF_MS = [500, 1500];
@@ -35,6 +35,7 @@ export async function callGroq(
   userPrompt: string
 ): Promise<GroqResult> {
   const apiKey = process.env.GROQ_API_KEY;
+  const model = process.env.GROQ_MODEL?.trim() || DEFAULT_GROQ_MODEL;
 
   if (!apiKey) {
     return {
@@ -55,7 +56,7 @@ export async function callGroq(
           "Content-Type": "application/json",
         },
         body: JSON.stringify({
-          model: GROQ_MODEL,
+          model,
           temperature: TEMPERATURE,
           messages: [
             { role: "system", content: systemPrompt },
