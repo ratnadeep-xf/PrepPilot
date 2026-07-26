@@ -1,6 +1,7 @@
 "use client";
 
 import Editor from "@monaco-editor/react";
+import Spinner from "@/components/Spinner";
 
 export type CodeLanguage = "javascript" | "python";
 
@@ -22,12 +23,9 @@ export default function CodeEditor({
   onSubmit,
 }: CodeEditorProps) {
   return (
-    <section className="w-full max-w-xl space-y-3">
+    <section className="app-card fade-in w-full max-w-xl space-y-3">
       <div className="flex items-center justify-between gap-3">
-        <label
-          htmlFor="code-language"
-          className="text-sm font-medium text-zinc-800"
-        >
+        <label htmlFor="code-language" className="app-label">
           Your solution
         </label>
         <select
@@ -35,14 +33,14 @@ export default function CodeEditor({
           value={language}
           disabled={loading}
           onChange={(e) => onLanguageChange(e.target.value as CodeLanguage)}
-          className="rounded-md border border-zinc-300 bg-white px-2 py-1 text-sm text-zinc-800 disabled:opacity-50"
+          className="rounded-lg border border-border bg-white px-2.5 py-1.5 text-sm text-slate-800 outline-none transition-colors focus:border-primary focus:ring-2 focus:ring-primary/20 disabled:opacity-50"
         >
           <option value="javascript">JavaScript</option>
           <option value="python">Python</option>
         </select>
       </div>
 
-      <div className="overflow-hidden rounded-lg border border-zinc-300">
+      <div className="overflow-hidden rounded-lg border border-border focus-within:border-primary focus-within:ring-2 focus-within:ring-primary/20">
         <Editor
           height="280px"
           language={language}
@@ -66,9 +64,16 @@ export default function CodeEditor({
         type="button"
         disabled={loading}
         onClick={onSubmit}
-        className="rounded-lg bg-zinc-900 px-4 py-2.5 text-sm font-medium text-white hover:bg-zinc-800 disabled:cursor-not-allowed disabled:opacity-50"
+        className="app-btn-primary"
       >
-        {loading ? "Evaluating..." : "Submit Answer"}
+        {loading ? (
+          <>
+            <Spinner label="Evaluating" />
+            Evaluating…
+          </>
+        ) : (
+          "Submit Answer"
+        )}
       </button>
     </section>
   );

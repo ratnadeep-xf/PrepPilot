@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
 import { callGroq } from "@/lib/groq";
 import { updateDifficulty } from "@/lib/difficulty";
-import { saveResponse } from "@/lib/supabase";
+import { assertQuestionOwnedByUser, saveResponse } from "@/lib/supabase";
+import { getAuthenticatedUserId } from "@/lib/supabase-server";
 
 type EvaluateAnswerBody = {
   questionId: string;
@@ -253,6 +254,11 @@ async function evaluateWithOptionalRetry(
 
 export async function POST(request: Request) {
   try {
+    const userId = await getAuthenticatedUserId();
+    if (!userId) {
+      return jsonError("Unauthorized. Please log in.", 401);
+    }
+
     let body: unknown;
     try {
       body = await request.json();
@@ -264,6 +270,8 @@ export async function POST(request: Request) {
     if (!validated.ok) {
       return jsonError(validated.error, 400);
     }
+
+    await assertQuestionOwnedByUser(validated.data.questionId, userId);
 
     const evaluated = await evaluateWithOptionalRetry(validated.data);
     if (!evaluated.success) {
@@ -304,6 +312,7 @@ export async function POST(request: Request) {
   } catch (err) {
     const message =
       err instanceof Error ? err.message : "Unexpected error evaluating answer.";
-    return jsonError(message, 500);
+    const status = message.startsWith("Forbidden") ? 403 : 500;
+    return jsonError(message, status);
   }
 }

@@ -2,12 +2,13 @@ import { NextResponse } from "next/server";
 import { callGroq } from "@/lib/groq";
 import { computeMasteryPct } from "@/lib/mastery";
 import {
+  assertSessionOwnedByUser,
   completeSession,
   createSession,
-  createUser,
   getSessionHistory,
   saveSnapshot,
 } from "@/lib/supabase";
+import { getAuthenticatedUserId } from "@/lib/supabase-server";
 import type { SessionMode } from "@/lib/types";
 
 const VALID_MODES: SessionMode[] = ["direct", "concept_first"];
@@ -21,6 +22,11 @@ function jsonError(error: string, status: number) {
 
 export async function POST(request: Request) {
   try {
+    const userId = await getAuthenticatedUserId();
+    if (!userId) {
+      return jsonError("Unauthorized. Please log in.", 401);
+    }
+
     let body: unknown;
     try {
       body = await request.json();
@@ -38,6 +44,10 @@ export async function POST(request: Request) {
       return jsonError("topic is required and must be a non-empty string.", 400);
     }
 
+    if (b.topic.trim().length > 100) {
+      return jsonError("topic must be 100 characters or fewer.", 400);
+    }
+
     if (typeof b.mode !== "string" || !VALID_MODES.includes(b.mode as SessionMode)) {
       return jsonError(
         'mode is required and must be "direct" or "concept_first".',
@@ -45,16 +55,7 @@ export async function POST(request: Request) {
       );
     }
 
-    // userId is optional: if missing, create an anonymous user server-side
-    // (createUser uses the service role key — never call it from the browser)
-    let userId: string;
-    if (typeof b.userId === "string" && b.userId.trim()) {
-      userId = b.userId.trim();
-    } else {
-      const user = await createUser("anonymous");
-      userId = user.id;
-    }
-
+    // Never trust a client-supplied userId — always use the auth session
     const session = await createSession(
       userId,
       b.topic.trim(),
@@ -63,10 +64,7 @@ export async function POST(request: Request) {
 
     return NextResponse.json({
       success: true,
-      data: {
-        ...session,
-        userId,
-      },
+      data: session,
     });
   } catch (err) {
     const message =
@@ -105,7 +103,6 @@ Write the 2-3 sentence session summary now.`;
     return first.text.trim();
   }
 
-  // One stricter retry (same pattern as other AI routes)
   const second = await callGroq(
     systemPrompt,
     `${userPrompt}\n\nYour last response was unusable. Respond with ONLY the 2-3 sentence plain-text summary.`
@@ -124,6 +121,11 @@ Write the 2-3 sentence session summary now.`;
 
 export async function PATCH(request: Request) {
   try {
+    const userId = await getAuthenticatedUserId();
+    if (!userId) {
+      return jsonError("Unauthorized. Please log in.", 401);
+    }
+
     let body: unknown;
     try {
       body = await request.json();
@@ -145,6 +147,8 @@ export async function PATCH(request: Request) {
     }
 
     const sessionId = b.sessionId.trim();
+    await assertSessionOwnedByUser(sessionId, userId);
+
     const history = await getSessionHistory(sessionId);
 
     const scores = history.responses
@@ -155,20 +159,16 @@ export async function PATCH(request: Request) {
       (r) => r.improvement_areas ?? []
     );
 
-    // Summary may fall back — never blocks completion below
     const summaryText = await generateSessionSummary(
       history.session.topic,
       scores,
       improvementAreas
     );
 
-    // Always mark the session completed, regardless of summary quality
     await completeSession(sessionId);
 
     const masteryPct = computeMasteryPct(scores);
 
-    // Snapshot is best-effort — do not fail the client if this insert errors
-    // after the session was already marked completed.
     try {
       await saveSnapshot(sessionId, masteryPct, summaryText);
     } catch (snapErr) {
@@ -185,6 +185,7 @@ export async function PATCH(request: Request) {
   } catch (err) {
     const message =
       err instanceof Error ? err.message : "Unexpected error completing session.";
-    return jsonError(message, 500);
+    const status = message.startsWith("Forbidden") ? 403 : 500;
+    return jsonError(message, status);
   }
 }

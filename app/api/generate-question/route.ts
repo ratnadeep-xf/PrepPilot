@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
 import { callGroq } from "@/lib/groq";
-import { saveQuestion } from "@/lib/supabase";
-import type { QuestionType, SessionMode } from "@/lib/types";
+import { assertSessionOwnedByUser, saveQuestion } from "@/lib/supabase";
+import { getAuthenticatedUserId } from "@/lib/supabase-server";
+import type { ConceptPrimer, QuestionType, SessionMode } from "@/lib/types";
 
 type GenerateQuestionBody = {
   sessionId: string;
@@ -13,7 +14,7 @@ type GenerateQuestionBody = {
 };
 
 type GeneratedQuestion = {
-  conceptPrimer: string | null;
+  conceptPrimer: ConceptPrimer | null;
   question: string;
   type: QuestionType;
   expectedPoints: string[];
@@ -41,6 +42,10 @@ function validateBody(body: unknown):
 
   if (typeof b.topic !== "string" || !b.topic.trim()) {
     return { ok: false, error: "topic is required and must be a non-empty string." };
+  }
+
+  if (b.topic.trim().length > 100) {
+    return { ok: false, error: "topic must be 100 characters or fewer." };
   }
 
   if (
@@ -95,20 +100,39 @@ function validateBody(body: unknown):
 function buildSystemPrompt(topic: string): string {
   return `You are an expert interviewer and study coach specializing in: ${topic}.
 
+The topic may be any subject the user typed (not only a fixed list like algorithms or OOP). Treat it as a legitimate practice subject even if it is niche, unfamiliar, or cross-disciplinary — generate relevant interview/study questions for that subject.
+
 Your job is to generate exactly ONE practice question for the learner.
 
 Rules:
 - Generate exactly ONE question at the requested difficulty (1 = easiest, 5 = hardest).
 - Match the requested question type exactly (theory, coding, or behavioral).
 - Do NOT repeat or closely rephrase any question listed in previousQuestions.
-- If mode is "concept_first", set conceptPrimer to a short 2-3 sentence primer that teaches the key idea before the question.
-- If mode is "direct", set conceptPrimer to null.
 - expectedPoints must be an array of short strings describing what a strong answer should cover.
+
+Mode rules for conceptPrimer:
+- If mode is "direct": set conceptPrimer to null.
+- If mode is "concept_first": set conceptPrimer to an OBJECT (not a string) with this shape:
+  {
+    "definition": "1-2 clear sentences defining the core idea",
+    "example": "a concrete plain-language example (not necessarily code)",
+    "codeSnippet": "a short relevant code sample as a plain string, OR null if the topic is not code-related (e.g. behavioral)",
+    "relatedQuestions": ["2-3 short questions that prime thinking before the interview question"]
+  }
+  Make the primer thorough and teaching-focused — like a strong tutor explanation, not a tiny teaser.
+  For theory/coding topics, include a real codeSnippet when it helps. For behavioral topics, use codeSnippet: null.
+  Inside codeSnippet, use \\n for newlines. Do NOT wrap codeSnippet in markdown fences like \`\`\`.
+  Do NOT wrap the overall JSON response in markdown fences either.
 
 Respond ONLY with valid JSON. No markdown code fences. No preamble. No explanation.
 The JSON must match this exact shape:
 {
-  "conceptPrimer": "string or null",
+  "conceptPrimer": null OR {
+    "definition": "string",
+    "example": "string",
+    "codeSnippet": "string or null",
+    "relatedQuestions": ["string", "..."]
+  },
   "question": "string",
   "type": "theory" | "coding" | "behavioral",
   "expectedPoints": ["string", "..."]
@@ -131,9 +155,15 @@ Question type: ${input.questionType}
 Previous questions to avoid repeating:
 ${previousBlock}`;
 
+  if (input.mode === "concept_first") {
+    prompt += `
+
+Remember: conceptPrimer must be a rich teaching object with definition, example, codeSnippet (or null), and relatedQuestions — not a short 2-sentence teaser.`;
+  }
+
   if (stricter) {
     prompt +=
-      "\n\nYour last response was not valid JSON. Respond with ONLY the JSON object, nothing else.";
+      "\n\nYour last response was not valid JSON. Respond with ONLY the JSON object, nothing else. Do not use markdown fences. Escape newlines inside strings as \\n.";
   }
 
   return prompt;
@@ -147,7 +177,45 @@ function stripMarkdownFences(text: string): string {
   return cleaned.trim();
 }
 
-function parseGeneratedQuestion(text: string): GeneratedQuestion | null {
+function parseConceptPrimer(value: unknown): ConceptPrimer | null {
+  if (value === null) return null;
+  if (!value || typeof value !== "object") return null;
+
+  const p = value as Record<string, unknown>;
+
+  if (typeof p.definition !== "string" || !p.definition.trim()) return null;
+  if (typeof p.example !== "string" || !p.example.trim()) return null;
+
+  if (
+    !(
+      p.codeSnippet === null ||
+      (typeof p.codeSnippet === "string" && p.codeSnippet.trim().length > 0)
+    )
+  ) {
+    return null;
+  }
+
+  if (
+    !Array.isArray(p.relatedQuestions) ||
+    p.relatedQuestions.length < 1 ||
+    !p.relatedQuestions.every((q) => typeof q === "string" && q.trim())
+  ) {
+    return null;
+  }
+
+  return {
+    definition: p.definition.trim(),
+    example: p.example.trim(),
+    codeSnippet:
+      typeof p.codeSnippet === "string" ? p.codeSnippet.trim() : null,
+    relatedQuestions: (p.relatedQuestions as string[]).map((q) => q.trim()),
+  };
+}
+
+function parseGeneratedQuestion(
+  text: string,
+  mode: SessionMode
+): GeneratedQuestion | null {
   try {
     const parsed = JSON.parse(stripMarkdownFences(text)) as Record<string, unknown>;
 
@@ -166,12 +234,13 @@ function parseGeneratedQuestion(text: string): GeneratedQuestion | null {
       return null;
     }
 
-    const conceptPrimer =
-      parsed.conceptPrimer === null
-        ? null
-        : typeof parsed.conceptPrimer === "string"
-          ? parsed.conceptPrimer
-          : null;
+    let conceptPrimer: ConceptPrimer | null = null;
+    if (mode === "concept_first") {
+      conceptPrimer = parseConceptPrimer(parsed.conceptPrimer);
+      if (!conceptPrimer) {
+        return null;
+      }
+    }
 
     return {
       conceptPrimer,
@@ -192,28 +261,25 @@ async function generateWithOptionalRetry(
 > {
   const systemPrompt = buildSystemPrompt(input.topic);
 
-  // First attempt
   const first = await callGroq(systemPrompt, buildUserPrompt(input));
   if (!first.success) {
     return { success: false, error: first.error };
   }
 
-  const firstParsed = parseGeneratedQuestion(first.text);
+  const firstParsed = parseGeneratedQuestion(first.text, input.mode);
   if (firstParsed) {
-    // Enforce mode rule even if the model drifts slightly
     if (input.mode === "direct") {
       firstParsed.conceptPrimer = null;
     }
     return { success: true, data: firstParsed };
   }
 
-  // One stricter retry on JSON parse / shape failure
   const second = await callGroq(systemPrompt, buildUserPrompt(input, true));
   if (!second.success) {
     return { success: false, error: second.error };
   }
 
-  const secondParsed = parseGeneratedQuestion(second.text);
+  const secondParsed = parseGeneratedQuestion(second.text, input.mode);
   if (secondParsed) {
     if (input.mode === "direct") {
       secondParsed.conceptPrimer = null;
@@ -229,6 +295,11 @@ async function generateWithOptionalRetry(
 
 export async function POST(request: Request) {
   try {
+    const userId = await getAuthenticatedUserId();
+    if (!userId) {
+      return jsonError("Unauthorized. Please log in.", 401);
+    }
+
     let body: unknown;
     try {
       body = await request.json();
@@ -241,12 +312,14 @@ export async function POST(request: Request) {
       return jsonError(validated.error, 400);
     }
 
+    await assertSessionOwnedByUser(validated.data.sessionId, userId);
+
     const generated = await generateWithOptionalRetry(validated.data);
     if (!generated.success) {
       return jsonError(generated.error, 502);
     }
 
-    // Schema stores expected_points as text — save the array as JSON string
+    // Always save the generated question (including skipped ones later) for audit/history
     const saved = await saveQuestion(
       validated.data.sessionId,
       validated.data.difficulty,
@@ -266,6 +339,7 @@ export async function POST(request: Request) {
   } catch (err) {
     const message =
       err instanceof Error ? err.message : "Unexpected error generating question.";
-    return jsonError(message, 500);
+    const status = message.startsWith("Forbidden") ? 403 : 500;
+    return jsonError(message, status);
   }
 }

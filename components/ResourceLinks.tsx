@@ -12,23 +12,34 @@ export default function ResourceLinks({ links }: ResourceLinksProps) {
   }
 
   return (
-    <section className="w-full max-w-xl space-y-3 rounded-xl border border-zinc-200 bg-white p-5">
-      <h3 className="text-sm font-semibold text-zinc-900">
-        Recommended resources
-      </h3>
-      <p className="text-xs text-zinc-500">
-        Curated links matched to your improvement areas.
-      </p>
-      <ul className="space-y-2">
+    <section className="app-card fade-in w-full max-w-xl space-y-3">
+      <div>
+        <h3 className="text-sm font-semibold text-slate-900">
+          Recommended resources
+        </h3>
+        <p className="mt-0.5 text-xs text-muted">
+          Curated links matched to your improvement areas.
+        </p>
+      </div>
+      <ul className="divide-y divide-border overflow-hidden rounded-lg border border-border">
         {links.map((link) => (
           <li key={link.url}>
             <a
               href={link.url}
               target="_blank"
               rel="noopener noreferrer"
-              className="block rounded-md bg-zinc-50 px-2.5 py-2 text-sm text-zinc-900 underline-offset-2 hover:bg-zinc-100 hover:underline"
+              className="group flex items-center justify-between gap-3 bg-white px-3 py-2.5 text-sm text-slate-900 transition-colors hover:bg-primary-soft/50"
             >
-              {link.title}
+              <span className="min-w-0 font-medium group-hover:text-primary">
+                {link.title}
+              </span>
+              <span
+                className="shrink-0 text-xs font-medium text-muted group-hover:text-primary"
+                aria-hidden
+              >
+                ↗
+              </span>
+              <span className="sr-only">(opens in new tab)</span>
             </a>
           </li>
         ))}

@@ -1,18 +1,20 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import AnswerInput from "@/components/AnswerInput";
+import AppHeader from "@/components/AppHeader";
 import CodeEditor, { type CodeLanguage } from "@/components/CodeEditor";
 import FeedbackCard, { type FeedbackData } from "@/components/FeedbackCard";
+import HistoryDashboard from "@/components/HistoryDashboard";
 import ProgressRing from "@/components/ProgressRing";
 import QuestionCard from "@/components/QuestionCard";
 import ResourceLinks from "@/components/ResourceLinks";
-import TopicPicker, { type Topic } from "@/components/TopicPicker";
+import Spinner from "@/components/Spinner";
+import TopicPicker from "@/components/TopicPicker";
 import { computeMasteryPct } from "@/lib/mastery";
 import type { ResourceLink } from "@/lib/resources";
-import type { QuestionType, SessionMode } from "@/lib/types";
+import type { ConceptPrimer, QuestionType, SessionMode } from "@/lib/types";
 
-const USER_ID_KEY = "preppilot_user_id";
 const CODING_TOPICS = new Set([
   "Dynamic Programming",
   "Arrays/Strings",
@@ -20,13 +22,14 @@ const CODING_TOPICS = new Set([
 ]);
 
 type Phase = "pick" | "answer" | "feedback" | "summary";
+type AppView = "practice" | "history";
 
-type RetryAction = "start" | "submit" | "next" | "complete";
+type RetryAction = "start" | "submit" | "next" | "complete" | "skip";
 
 type CurrentQuestion = {
   id: string;
   question: string;
-  conceptPrimer: string | null;
+  conceptPrimer: ConceptPrimer | null;
   expectedPoints: string[];
   type: string;
   difficulty: number;
@@ -93,10 +96,10 @@ function friendlyError(err: unknown, fallback: string): string {
 }
 
 export default function Home() {
+  const [view, setView] = useState<AppView>("practice");
   const [phase, setPhase] = useState<Phase>("pick");
-  const [userId, setUserId] = useState<string | null>(null);
   const [sessionId, setSessionId] = useState<string | null>(null);
-  const [topic, setTopic] = useState<Topic | "">("");
+  const [topic, setTopic] = useState("");
   const [mode, setMode] = useState<SessionMode>("direct");
   const [currentDifficulty, setCurrentDifficulty] = useState(2);
   const [questionHistory, setQuestionHistory] = useState<string[]>([]);
@@ -115,6 +118,7 @@ export default function Home() {
   const [starting, setStarting] = useState(false);
   const [evaluating, setEvaluating] = useState(false);
   const [loadingNext, setLoadingNext] = useState(false);
+  const [skipping, setSkipping] = useState(false);
   const [completing, setCompleting] = useState(false);
   const [loadingResources, setLoadingResources] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -162,17 +166,7 @@ export default function Home() {
     setLoadingResources(false);
   }
 
-  // Load anonymous user id from localStorage on mount
-  useEffect(() => {
-    try {
-      const stored = window.localStorage.getItem(USER_ID_KEY);
-      if (stored) {
-        setUserId(stored);
-      }
-    } catch {
-      // localStorage may be blocked — continue without persisted user id
-    }
-  }, []);
+  // Auth identity comes from Supabase session cookies (middleware + API routes).
 
   async function generateQuestion(opts: {
     sessionId: string;
@@ -200,7 +194,7 @@ export default function Home() {
     const json = await readApiJson<{
       id: string;
       question_text: string;
-      conceptPrimer: string | null;
+      conceptPrimer: ConceptPrimer | null;
       expectedPoints: string[];
       type: string;
       difficulty: number;
@@ -220,8 +214,18 @@ export default function Home() {
     };
   }
 
-  async function handleStartSession() {
-    if (!topic || starting) return;
+  async function handleStartSession(topicOverride?: string) {
+    const selectedTopic = (topicOverride ?? topic).trim();
+    if (!selectedTopic || starting) return;
+
+    if (selectedTopic.length > 100) {
+      showError("Topic must be 100 characters or fewer.", "start");
+      return;
+    }
+
+    if (topicOverride) {
+      setTopic(selectedTopic);
+    }
 
     clearError();
     setStarting(true);
@@ -231,30 +235,20 @@ export default function Home() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          userId: userId ?? undefined,
-          topic,
+          topic: selectedTopic,
           mode,
         }),
       });
 
       const sessionJson = await readApiJson<{
         id: string;
-        userId: string;
       }>(sessionRes);
 
       if (!sessionJson.success || !sessionJson.data) {
         throw new Error(sessionJson.error ?? "Failed to create session.");
       }
 
-      const newUserId = sessionJson.data.userId;
       const newSessionId = sessionJson.data.id;
-
-      try {
-        window.localStorage.setItem(USER_ID_KEY, newUserId);
-      } catch {
-        // Ignore persistence failures
-      }
-      setUserId(newUserId);
       setSessionId(newSessionId);
 
       const startDifficulty = 2;
@@ -267,7 +261,7 @@ export default function Home() {
 
       const question = await generateQuestion({
         sessionId: newSessionId,
-        topic,
+        topic: selectedTopic,
         mode,
         difficulty: startDifficulty,
         previousQuestions: [],
@@ -352,6 +346,47 @@ export default function Home() {
     }
   }
 
+  async function handleSkipQuestion() {
+    if (
+      !sessionId ||
+      !topic ||
+      !currentQuestion ||
+      mode !== "concept_first" ||
+      skipping ||
+      evaluating
+    ) {
+      return;
+    }
+
+    clearError();
+    setSkipping(true);
+
+    try {
+      // Skipped question text is remembered so it won't be regenerated,
+      // but we do NOT touch scoreHistory / difficulty / evaluate-answer.
+      const previousIncludingSkipped = [
+        ...questionHistory,
+        currentQuestion.question,
+      ];
+
+      const question = await generateQuestion({
+        sessionId,
+        topic,
+        mode,
+        difficulty: currentDifficulty,
+        previousQuestions: previousIncludingSkipped,
+      });
+
+      setQuestionHistory(previousIncludingSkipped);
+      setCurrentQuestion(question);
+      prepareAnswerForQuestion(question);
+    } catch (err) {
+      showError(friendlyError(err, "Failed to skip question."), "skip");
+    } finally {
+      setSkipping(false);
+    }
+  }
+
   async function handleNextQuestion() {
     if (!sessionId || !topic || !feedback || loadingNext || completing) return;
 
@@ -416,6 +451,7 @@ export default function Home() {
     else if (retryAction === "submit") void handleSubmitAnswer();
     else if (retryAction === "next") void handleNextQuestion();
     else if (retryAction === "complete") void handleSatisfied();
+    else if (retryAction === "skip") void handleSkipQuestion();
   }
 
   function handlePickNewTopic() {
@@ -425,118 +461,152 @@ export default function Home() {
   }
 
   const masteryPct = computeMasteryPct(scoreHistory);
-  const showProgress = phase === "answer" || phase === "feedback";
+  const showProgress =
+    view === "practice" && (phase === "answer" || phase === "feedback");
+  // History is available from the picker / summary screens without interrupting
+  // an in-progress question/feedback loop.
+  const canOpenHistory =
+    view === "history" || phase === "pick" || phase === "summary";
+  const inActiveSession =
+    view === "practice" &&
+    (phase === "answer" || phase === "feedback" || phase === "summary");
 
   return (
-    <main className="flex min-h-screen flex-col items-center bg-zinc-50 px-4 py-10">
-      <div className="mb-8 w-full max-w-xl text-center">
-        <h1 className="text-3xl font-semibold tracking-tight text-zinc-900">
-          AI Study & Interview Coach
-        </h1>
-        <p className="mt-2 text-sm text-zinc-600">
-          Practice questions with adaptive difficulty and structured feedback.
-        </p>
-      </div>
+    <div className="app-shell">
+      <AppHeader
+        showHistoryToggle={canOpenHistory}
+        historyActive={view === "history"}
+        onToggleHistory={() =>
+          setView((v) => (v === "history" ? "practice" : "history"))
+        }
+        showBackToMenu={inActiveSession}
+        onBackToMenu={handlePickNewTopic}
+      />
 
-      {showProgress ? (
-        <div className="mb-4 w-full max-w-xl">
-          <ProgressRing masteryPct={masteryPct} />
-        </div>
-      ) : null}
+      <main className="mx-auto flex w-full max-w-3xl flex-col items-center px-4 py-8">
+        {view === "practice" && phase === "pick" ? (
+          <div className="mb-6 w-full max-w-xl text-center sm:text-left">
+            <h1 className="text-2xl font-semibold tracking-tight text-slate-900 sm:text-3xl">
+              Practice with adaptive feedback
+            </h1>
+            <p className="mt-2 text-sm text-muted">
+              Pick a topic, answer questions, and level up with structured
+              coaching.
+            </p>
+          </div>
+        ) : null}
 
-      {error ? (
-        <div className="mb-4 w-full max-w-xl rounded-lg border border-red-200 bg-red-50 px-3 py-3 text-sm text-red-800">
-          <p>{error}</p>
-          {retryAction ? (
+        {view === "history" ? (
+          <HistoryDashboard onBack={() => setView("practice")} />
+        ) : null}
+
+        {view === "practice" && showProgress ? (
+          <div className="mb-4 w-full max-w-xl">
+            <ProgressRing masteryPct={masteryPct} />
+          </div>
+        ) : null}
+
+        {view === "practice" && error ? (
+          <div className="mb-4 w-full max-w-xl rounded-card border border-rose-200 bg-danger-soft px-3 py-3 text-sm text-rose-900">
+            <p>{error}</p>
+            {retryAction ? (
+              <button
+                type="button"
+                onClick={handleRetry}
+                className="mt-2 rounded-md border border-rose-300 bg-white px-3 py-1.5 text-xs font-medium text-rose-900 hover:bg-rose-50"
+              >
+                Retry
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+
+        {view === "practice" && phase === "pick" ? (
+          <TopicPicker
+            topic={topic}
+            mode={mode}
+            loading={starting}
+            onTopicChange={setTopic}
+            onModeChange={setMode}
+            onStart={handleStartSession}
+          />
+        ) : null}
+
+        {view === "practice" && phase === "answer" && currentQuestion ? (
+          <div
+            key={currentQuestion.id}
+            className="fade-in flex w-full flex-col items-center gap-4"
+          >
+            <QuestionCard
+              question={currentQuestion.question}
+              conceptPrimer={currentQuestion.conceptPrimer}
+              difficulty={currentQuestion.difficulty}
+              showSkip={mode === "concept_first"}
+              skipping={skipping}
+              onSkip={handleSkipQuestion}
+            />
+            {currentQuestion.type === "coding" ? (
+              <CodeEditor
+                value={answer}
+                language={codeLanguage}
+                loading={evaluating || skipping}
+                onChange={setAnswer}
+                onLanguageChange={handleLanguageChange}
+                onSubmit={handleSubmitAnswer}
+              />
+            ) : (
+              <AnswerInput
+                value={answer}
+                loading={evaluating || skipping}
+                onChange={setAnswer}
+                onSubmit={handleSubmitAnswer}
+              />
+            )}
+          </div>
+        ) : null}
+
+        {view === "practice" && phase === "feedback" && feedback ? (
+          <div className="fade-in flex w-full flex-col items-center gap-4">
+            <FeedbackCard
+              feedback={feedback}
+              previousDifficulty={difficultyBeforeFeedback}
+              loadingNext={loadingNext}
+              completing={completing}
+              onNextQuestion={handleNextQuestion}
+              onSatisfied={handleSatisfied}
+            />
+            {loadingResources ? (
+              <div className="flex w-full max-w-xl items-center gap-2 text-sm text-muted">
+                <Spinner label="Looking up resources" />
+                Looking up resources…
+              </div>
+            ) : null}
+            <ResourceLinks links={resourceLinks} />
+          </div>
+        ) : null}
+
+        {view === "practice" && phase === "summary" && sessionSummary ? (
+          <section className="app-card fade-in w-full max-w-xl space-y-4">
+            <h2 className="app-section-title">Topic complete</h2>
+            <p className="text-sm text-muted">
+              Final mastery:{" "}
+              <span className="font-semibold text-slate-900">
+                {finalMasteryPct}%
+              </span>
+            </p>
+            <p className="text-sm leading-relaxed text-slate-800">
+              {sessionSummary}
+            </p>
             <button
               type="button"
-              onClick={handleRetry}
-              className="mt-2 rounded-md border border-red-300 bg-white px-3 py-1.5 text-xs font-medium text-red-900 hover:bg-red-50"
+              onClick={handlePickNewTopic}
+              className="app-btn-primary w-full"
             >
-              Retry
+              Pick a new topic
             </button>
-          ) : null}
-        </div>
-      ) : null}
-
-      {phase === "pick" ? (
-        <TopicPicker
-          topic={topic}
-          mode={mode}
-          loading={starting}
-          onTopicChange={setTopic}
-          onModeChange={setMode}
-          onStart={handleStartSession}
-        />
-      ) : null}
-
-      {phase === "answer" && currentQuestion ? (
-        <div className="flex w-full flex-col items-center gap-4">
-          <QuestionCard
-            question={currentQuestion.question}
-            conceptPrimer={currentQuestion.conceptPrimer}
-            difficulty={currentQuestion.difficulty}
-          />
-          {currentQuestion.type === "coding" ? (
-            <CodeEditor
-              value={answer}
-              language={codeLanguage}
-              loading={evaluating}
-              onChange={setAnswer}
-              onLanguageChange={handleLanguageChange}
-              onSubmit={handleSubmitAnswer}
-            />
-          ) : (
-            <AnswerInput
-              value={answer}
-              loading={evaluating}
-              onChange={setAnswer}
-              onSubmit={handleSubmitAnswer}
-            />
-          )}
-        </div>
-      ) : null}
-
-      {phase === "feedback" && feedback ? (
-        <div className="flex w-full flex-col items-center gap-4">
-          <FeedbackCard
-            feedback={feedback}
-            previousDifficulty={difficultyBeforeFeedback}
-            loadingNext={loadingNext}
-            completing={completing}
-            onNextQuestion={handleNextQuestion}
-            onSatisfied={handleSatisfied}
-          />
-          {loadingResources ? (
-            <p className="w-full max-w-xl text-sm text-zinc-500">
-              Looking up resources...
-            </p>
-          ) : null}
-          <ResourceLinks links={resourceLinks} />
-        </div>
-      ) : null}
-
-      {phase === "summary" && sessionSummary ? (
-        <section className="w-full max-w-xl space-y-4 rounded-xl border border-zinc-200 bg-white p-5">
-          <h2 className="text-lg font-semibold text-zinc-900">
-            Topic complete
-          </h2>
-          <p className="text-sm text-zinc-600">
-            Final mastery:{" "}
-            <span className="font-semibold text-zinc-900">
-              {finalMasteryPct}%
-            </span>
-          </p>
-          <p className="text-sm leading-relaxed text-zinc-800">{sessionSummary}</p>
-          <button
-            type="button"
-            onClick={handlePickNewTopic}
-            className="w-full rounded-lg bg-zinc-900 px-4 py-2.5 text-sm font-medium text-white hover:bg-zinc-800"
-          >
-            Pick a new topic
-          </button>
-        </section>
-      ) : null}
-    </main>
+          </section>
+        ) : null}
+      </main>
+    </div>
   );
 }

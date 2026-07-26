@@ -7,6 +7,12 @@
  * for this hackathon MVP. A deterministic keyword map is more reliable in a
  * live demo than a vector search that might return irrelevant links under
  * time pressure.
+ *
+ * KNOWN LIMITATION (custom topics):
+ * Users may type any free-text topic. Those sessions still get full AI coaching,
+ * but curated resource links only match improvement areas against this fixed map
+ * (core topics). Unmatched areas return [] and the UI hides ResourceLinks —
+ * we do NOT ask the LLM to invent URLs (hallucination risk).
  */
 
 export type ResourceLink = {

@@ -13,7 +13,7 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "AI Study & Interview Coach",
+  title: "PrepPilot — AI Study & Interview Coach",
   description: "Personalized AI study and interview practice coach",
 };
 

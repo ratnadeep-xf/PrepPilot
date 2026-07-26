@@ -1,5 +1,7 @@
 "use client";
 
+import Spinner from "@/components/Spinner";
+
 type AnswerInputProps = {
   value: string;
   loading: boolean;
@@ -14,8 +16,8 @@ export default function AnswerInput({
   onSubmit,
 }: AnswerInputProps) {
   return (
-    <section className="w-full max-w-xl space-y-3">
-      <label htmlFor="answer" className="block text-sm font-medium text-zinc-800">
+    <section className="app-card fade-in w-full max-w-xl space-y-3">
+      <label htmlFor="answer" className="app-label block">
         Your answer
       </label>
       <textarea
@@ -25,15 +27,22 @@ export default function AnswerInput({
         disabled={loading}
         onChange={(e) => onChange(e.target.value)}
         placeholder="Type your answer here..."
-        className="w-full rounded-lg border border-zinc-300 px-3 py-2 text-sm text-zinc-900 outline-none focus:border-zinc-500 disabled:bg-zinc-50 disabled:opacity-60"
+        className="app-input min-h-[12rem] resize-y"
       />
       <button
         type="button"
         disabled={loading}
         onClick={onSubmit}
-        className="rounded-lg bg-zinc-900 px-4 py-2.5 text-sm font-medium text-white hover:bg-zinc-800 disabled:cursor-not-allowed disabled:opacity-50"
+        className="app-btn-primary"
       >
-        {loading ? "Evaluating..." : "Submit Answer"}
+        {loading ? (
+          <>
+            <Spinner label="Evaluating" />
+            Evaluating…
+          </>
+        ) : (
+          "Submit Answer"
+        )}
       </button>
     </section>
   );

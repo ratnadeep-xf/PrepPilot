@@ -30,7 +30,9 @@ export async function POST(request: Request) {
       );
     }
 
-    // Empty improvement areas → empty links (not an error)
+    // Empty improvement areas OR no keyword matches → empty links (not an error).
+    // Custom/free-typed topics often won't match the curated Phase 8 map — that is
+    // expected; ResourceLinks simply does not render when data is [].
     const links = findResourcesForAreas(b.improvementAreas as string[]);
 
     return NextResponse.json({
